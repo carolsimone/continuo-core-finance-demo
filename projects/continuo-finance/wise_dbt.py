@@ -2,7 +2,7 @@
 """wise-dbt — team 'wise' front-end over dbt-core.
 
 Exposes a custom verb set and translates each into a dbt-core invocation via its
-programmatic runner. continuo drives this binary through the per-service
+programmatic runner. continuo drives this binary through the per-project
 dbt-commands.yaml dialect. Exit codes mirror dbt success/failure so executor's
 Job status stays correct.
 

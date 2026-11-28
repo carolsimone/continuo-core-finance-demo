@@ -7,9 +7,9 @@
 -- users that month, each of those users carries 1 EUR.
 --
 -- The user source is core's seed_users, read as a raw schema-qualified name
--- per the repo's cross-service rule (never ref() across services) -- the same
+-- per the repo's cross-project rule (never ref() across projects) -- the same
 -- pattern fx_transactions_eur uses for analytics.seed_fx_transactions. dbt
--- does not see the dependency; build ordering across services is the
+-- does not see the dependency; build ordering across projects is the
 -- platform's concern.
 --
 -- Two deliberate behaviours:

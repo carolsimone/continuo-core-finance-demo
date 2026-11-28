@@ -5,11 +5,11 @@
 # run) it sets the container's `command` in the Kubernetes pod spec, which
 # overrides this Docker ENTRYPOINT. This script exists purely so the image is
 # runnable by hand for local debugging, e.g.:
-#   docker run -e TABLE_NAME=<model> <service-image>
+#   docker run -e TABLE_NAME=<model> <project-image>
 set -e
 
 : "${TABLE_NAME:?TABLE_NAME must be set}"
 
-echo "schedule_name=${SCHEDULE_NAME} table_name=${TABLE_NAME} schema_name=${SCHEMA} job_name=${JOB_NAME} service_name=${SERVICE_NAME}"
+echo "schedule_name=${SCHEDULE_NAME} table_name=${TABLE_NAME} schema_name=${SCHEMA} job_name=${JOB_NAME} project_name=${PROJECT_NAME}"
 
 exec dbt run --select "${TABLE_NAME}" --profiles-dir /project

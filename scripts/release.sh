@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
 #
-# release.sh — drive a continuo blue/green release from CD.
+# release.sh — drive a continuo release from CD: submit it, then follow the candidate
+# release to its promotion or rejection.
 #
-# The calling workflow only builds and pushes the service image. dbt compile and
-# manifest upload happen inside continuo. This script talks to continuo's public
+# For a project, the calling workflow only builds and pushes the image. dbt compile
+# and manifest upload happen inside continuo. This script talks to continuo's public
 # release API (`/api/v1` on the ui, reached at CONTINUO_URL) over HTTPS with a
 # bearer token, and:
-#   1. reads GET /api/v1/current-prod — if current_prod is unseeded, this run is
-#      a bootstrap (promote without validation);
+#   1. reads GET /api/v1/live-release — if production has no live release yet,
+#      this run is a bootstrap (promote without validation);
 #   2. POSTs the release to /api/v1/releases (continuo replies 202 Accepted
 #      immediately);
 #   3. polls GET /api/v1/releases/<id> to a terminal status, failing on
@@ -16,11 +17,11 @@
 # The API is documented in continuo's deploy/README.md, section "Releasing from
 # CI (GitHub Actions)".
 #
-# continuo models a release as a SINGLE changed service: POST /releases takes
-# one {service, image_tag} and continuo reconstructs the full manifest set from
-# the live service_prod pointers. continuo runs dbt compile internally to
+# continuo models a release as a SINGLE changed project: POST /releases takes
+# one {project, image_tag} and continuo reconstructs the full manifest set from
+# the production pointers. continuo runs dbt compile internally to
 # produce the manifest; the caller never touches S3 for a dbt release. The
-# canonical key <service>/<release_id>/manifest.json is derived by continuo — so
+# canonical key <project>/<release_id>/manifest.json is derived by continuo — so
 # it is not sent in the body.
 #
 # Authentication. Every call carries `Authorization: Bearer <token>`:
@@ -31,13 +32,13 @@
 #     afresh for each API call (these tokens expire within minutes), with the
 #     origin of CONTINUO_URL as its audience. The job must grant
 #     `permissions: id-token: write`, and the repository must be bound to the
-#     service in continuo's `ciAuth.bindings`.
+#     project in continuo's `ciAuth.bindings`.
 # The token is never printed.
 #
 # A CI token carries the repository and commit, so REPO and COMMIT_SHA must be
 # equal to the token's or be left unset. An operator token must send both. A CI
 # bootstrap is refused (403 bootstrap_not_allowed) unless the repository's
-# binding sets `allowBootstrap: true`; bootstrapping a service is an operator
+# binding sets `allowBootstrap: true`; bootstrapping a project is an operator
 # action.
 #
 # Required environment:
@@ -46,25 +47,35 @@
 #   RELEASE_ID       — unique per run, e.g. rel-<shortsha>-<runid>; letters,
 #                      digits, '.', '_' and '-', starting with a letter or digit,
 #                      at most 128 characters
-#   SERVICE          — the single changed service, e.g. service-3
-#   IMAGE_TAG        — that service's image tag: a dbt release passes the bare
+#   PROJECT          — the single changed project, e.g. project-3
+#   IMAGE_TAG        — that project's image tag: a dbt release passes the bare
 #                      short sha (continuo composes the pull ref itself); a
-#                      python release (KIND=python) passes the full pullable
-#                      registry ref, since continuo runs that verbatim.
+#                      Python release (KIND=python) passes the full
+#                      pullable registry ref, since continuo runs that verbatim.
 #
 # Optional:
 #   CONTINUO_TOKEN   — bearer token to use instead of the GitHub Actions OIDC
 #                      token (see Authentication).
-#   KIND             — "python" to mark this release as a python-node service
-#                      (adds "kind":"python" to the POST body). Any other
-#                      value, or leaving it unset, keeps the dbt behavior: no
-#                      "kind" field at all.
+#   KIND             — the project kind: "dbt" or "python". "python" marks a
+#                      Python project, whose data contracts are ODCS files, and
+#                      adds "kind":"python" to the POST body. "dbt", or leaving
+#                      it unset, sends no "kind" field at all. Any other value
+#                      is refused before the first request, with exit status 2.
 #   REPO             — "<owner>/<repo>" sent as "repo" (see Authentication).
 #   COMMIT_SHA       — full commit sha sent as "commit_sha".
 #   FORCE_BOOTSTRAP  — "true" to promote without validation regardless of
-#                      current_prod state, re-baselining every node's stored
-#                      content hash (used after continuo changes its hash
-#                      formula). Default: bootstrap only when prod is unseeded.
+#                      whether production has a live release. After continuo changes its hash
+#                      formula use REBASELINE instead: a bootstrap alone leaves
+#                      every seed whose hash moved to be reloaded. Default:
+#                      bootstrap only when production has no live release.
+#   REBASELINE       — "true" sends "rebaseline": true together with
+#                      "bootstrap": true, the one release per project that
+#                      continuo's upgrade notes ask for after a hash formula
+#                      change. continuo promotes it without validation and
+#                      records every seed at its new hash, so no seed reloads.
+#                      A continuo older than rebaseline releases answers 400.
+#                      "false" or unset sends no such field; any other value is
+#                      refused before the first request.
 #   POLL_TIMEOUT_SECONDS — wall-clock budget, in seconds, for the whole run from
 #                      the first API call: every call, retry and sleep stays
 #                      inside it, and the script exits 1 with "timeout waiting
@@ -87,19 +98,27 @@
 # other HTTP status, ends the run at once.
 #
 # Exit status: 0 when the release is promoted; 1 on a rejected or superseded
-# release, an API error, or a poll timeout.
+# release, an API error, or a poll timeout; 2 on an unknown KIND.
 
 set -euo pipefail
 
 : "${CONTINUO_URL:?CONTINUO_URL must be set}"
 : "${RELEASE_ID:?RELEASE_ID must be set}"
-: "${SERVICE:?SERVICE must be set}"
+: "${PROJECT:?PROJECT must be set}"
 : "${IMAGE_TAG:?IMAGE_TAG must be set}"
 CONTINUO_TOKEN="${CONTINUO_TOKEN:-}"
 KIND="${KIND:-}"
+case "$KIND" in
+  ""|dbt|python) ;;
+  *)
+    echo "release.sh: unknown KIND \"${KIND}\": expected dbt or python" >&2
+    exit 2
+    ;;
+esac
 REPO="${REPO:-}"
 COMMIT_SHA="${COMMIT_SHA:-}"
 FORCE_BOOTSTRAP="${FORCE_BOOTSTRAP:-false}"
+REBASELINE="${REBASELINE:-false}"
 POLL_TIMEOUT_SECONDS="${POLL_TIMEOUT_SECONDS:-900}"
 POLL_INTERVAL="${POLL_INTERVAL:-4}"
 RETRY_DELAY="${RETRY_DELAY:-2}"
@@ -129,6 +148,11 @@ for var in POLL_TIMEOUT_SECONDS POLL_INTERVAL RETRY_DELAY RATE_LIMIT_DELAY; do
   fi
   printf -v "$var" '%d' "$((10#${!var}))"
 done
+
+case "$REBASELINE" in
+  true | false) ;;
+  *) echo "ERROR: REBASELINE must be true or false (got '${REBASELINE}')" >&2; exit 1 ;;
+esac
 
 # A whole-string match: a value with a newline in it is refused.
 RELEASE_ID_RE='^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$'
@@ -353,41 +377,49 @@ api_fail() {
     echo "response body: ${snippet}" >&2
   fi
   if [ "$HTTP_STATUS" = "403" ] && [ "$code" = "bootstrap_not_allowed" ]; then
-    echo "Bootstrapping this service needs an operator token (CONTINUO_TOKEN) or a ciAuth binding with allowBootstrap: true." >&2
+    echo "Bootstrapping this project needs an operator token (CONTINUO_TOKEN) or a ciAuth binding with allowBootstrap: true." >&2
+  fi
+  if [ "$HTTP_STATUS" = "400" ] && [ "$REBASELINE" = "true" ] && [[ $error == *rebaseline* ]]; then
+    echo "This continuo does not accept rebaseline: upgrade continuo to the release that adds rebaseline releases, then run this release again." >&2
   fi
 }
 
-echo "Driving release ${RELEASE_ID} (service=${SERVICE}, kind=${KIND:-dbt}, image_tag=${IMAGE_TAG}) against ${BASE_URL}"
+echo "Driving release ${RELEASE_ID} (project=${PROJECT}, kind=${KIND:-dbt}, image_tag=${IMAGE_TAG}) against ${BASE_URL}"
 
-# Bootstrap decision, two paths:
-#   - unseeded prod: GET /api/v1/current-prod returns current_prod_release_id=""
+# Bootstrap decision, three paths:
+#   - no live release: GET /api/v1/live-release returns live_release_id=""
 #     when production has never been seeded — the first release must bootstrap
 #     (promote without validation), since a normal release would be rejected
-#     because every cross-service upstream looks new against empty prod;
-#   - FORCE_BOOTSTRAP=true: deliberate re-baseline of a seeded prod, needed
-#     when continuo changes its content-hash formula and every stored hash
-#     mismatches — a normal release would treat the whole estate as changed
-#     and validate the entire topology.
+#     because every cross-project upstream looks new against an empty production;
+#   - FORCE_BOOTSTRAP=true: deliberate promotion over a live release without
+#     validation;
+#   - REBASELINE=true: the release continuo asks for after it changes its
+#     content-hash formula, when every stored hash mismatches — a normal
+#     release would treat the whole estate as changed and validate the entire
+#     topology. A rebaseline is always a bootstrap, and its body also carries
+#     "rebaseline": true so continuo records every seed at its new hash.
 # A failed read stops the run: guessing "unseeded" would turn it into a
 # bootstrap that skips validation.
-api GET /api/v1/current-prod
+api GET /api/v1/live-release
 if [ "$HTTP_STATUS" != "200" ]; then
-  api_fail "GET /api/v1/current-prod"
+  api_fail "GET /api/v1/live-release"
   exit 1
 fi
-CUR_ID="$(jq -r '.current_prod_release_id // empty' <<<"$HTTP_BODY")"
-if [ "$FORCE_BOOTSTRAP" = "true" ] || [ -z "$CUR_ID" ]; then BOOTSTRAP=true; else BOOTSTRAP=false; fi
-echo "current_prod release_id='${CUR_ID}' force_bootstrap=${FORCE_BOOTSTRAP} -> bootstrap=${BOOTSTRAP}"
+LIVE_ID="$(jq -r '.live_release_id // empty' <<<"$HTTP_BODY")"
+if [ "$REBASELINE" = "true" ] || [ "$FORCE_BOOTSTRAP" = "true" ] || [ -z "$LIVE_ID" ]; then BOOTSTRAP=true; else BOOTSTRAP=false; fi
+echo "live release_id='${LIVE_ID}' force_bootstrap=${FORCE_BOOTSTRAP} rebaseline=${REBASELINE} -> bootstrap=${BOOTSTRAP}"
 
 BODY="$(jq -n \
   --arg release_id "$RELEASE_ID" \
-  --arg service "$SERVICE" \
+  --arg project "$PROJECT" \
   --arg image_tag "$IMAGE_TAG" \
   --argjson bootstrap "$BOOTSTRAP" \
+  --argjson rebaseline "$REBASELINE" \
   --arg kind "$KIND" \
   --arg repo "$REPO" \
   --arg commit_sha "$COMMIT_SHA" \
-  '{release_id: $release_id, service: $service, image_tag: $image_tag, bootstrap: $bootstrap}
+  '{release_id: $release_id, project: $project, image_tag: $image_tag, bootstrap: $bootstrap}
+   + (if $rebaseline then {rebaseline: true} else {} end)
    + (if $kind == "python" then {kind: "python"} else {} end)
    + (if $repo != "" then {repo: $repo} else {} end)
    + (if $commit_sha != "" then {commit_sha: $commit_sha} else {} end)')"
@@ -432,6 +464,7 @@ while [ $((DEADLINE - SECONDS)) -gt 0 ]; do
         echo "release ${RELEASE_ID} rejected" >&2
         echo "reject_reason: $(jq -r '.reject_reason // empty' <<<"$HTTP_BODY")" >&2
         echo "reject_detail: $(jq -r '.reject_detail // empty' <<<"$HTTP_BODY")" >&2
+        echo "continuo_contracts: $(jq -r '.continuo_contracts // empty' <<<"$HTTP_BODY")" >&2
         [ -z "$UI_URL" ] || echo "details: ${UI_URL}" >&2
         exit 1
         ;;
