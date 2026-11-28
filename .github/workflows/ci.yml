@@ -1,24 +1,23 @@
 name: ci
 
-# continuo models a release as a SINGLE changed service, so a PR touching more
-# than one services/<svc>/ can never be released as-is. Catch that at PR time.
+# continuo models a release as a SINGLE changed project, so a PR touching more
+# than one projects/<project>/ can never be released as-is. Catch that at PR time.
+#
+# Every pull request starts it, with no paths filter: the scripts job's glossary
+# check reads every tracked file and path, so a pull request that adds or changes
+# any file, a new one in a new folder included, is checked.
 on:
   pull_request:
     branches: [main]
-    paths:
-      - 'services/**'
-      - 'scripts/release.sh'
-      - 'scripts/tests/test_release_sh.py'
-      - '.github/workflows/ci.yml'
 
 jobs:
-  check-single-service:
+  check-single-project:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       contents: read
     outputs:
-      service: ${{ steps.check.outputs.service }}
+      project: ${{ steps.check.outputs.project }}
       kind: ${{ steps.check.outputs.kind }}
     steps:
       - name: Checkout
@@ -27,41 +26,45 @@ jobs:
           # Need history to diff the PR's base against its head.
           fetch-depth: 0
 
-      - name: Ensure at most one service changed
+      - name: Ensure at most one project changed
         id: check
         run: |
           BASE="${{ github.event.pull_request.base.sha }}"
           HEAD="${{ github.event.pull_request.head.sha }}"
 
-          CHANGED="$(git diff --name-only "$BASE" "$HEAD" -- 'services/' | cut -d/ -f1-2 | sort -u)"
+          # Three dots: the PR's own changes since it left the base branch. Two dots
+          # would also list every change that landed on the base branch after the PR's
+          # branch was cut, so a branch that is behind its base reads as touching
+          # more projects than it does.
+          CHANGED="$(git diff --name-only "$BASE...$HEAD" -- 'projects/' | cut -d/ -f1-2 | sort -u)"
           COUNT="$(printf '%s\n' "$CHANGED" | grep -c . || true)"
 
           if [ "$COUNT" -gt 1 ]; then
-            echo "::error::continuo accepts exactly one changed service per release; this PR touches ${COUNT}:"
+            echo "::error::continuo accepts exactly one changed project per release; this PR touches ${COUNT}:"
             printf '%s\n' "$CHANGED"
             exit 1
           fi
 
-          echo "OK: ${COUNT} service(s) changed"
+          echo "OK: ${COUNT} project(s) changed"
 
           if [ "$COUNT" -eq 1 ]; then
-            SERVICE="$(printf '%s' "$CHANGED" | cut -d/ -f2)"
-            # A service is python iff it declares contracts/ (a python-node
-            # service directory); every other service is a dbt project. This
-            # mirrors continuo-demo's release.yml detect job so a PR is checked
-            # the same way a release of it would be.
-            if [ -d "services/${SERVICE}/contracts" ]; then KIND="python"; else KIND="dbt"; fi
-            echo "service=${SERVICE}" >> "$GITHUB_OUTPUT"
+            PROJECT="$(printf '%s' "$CHANGED" | cut -d/ -f2)"
+            # A project has the kind python when its contracts/ holds *.odcs.yaml
+            # files; every other project is a dbt project. This mirrors
+            # continuo-demo's release.yml detect job so a PR is checked the same
+            # way a release of it would be.
+            if compgen -G "projects/${PROJECT}/contracts/*.odcs.yaml" > /dev/null; then KIND="python"; else KIND="dbt"; fi
+            echo "project=${PROJECT}" >> "$GITHUB_OUTPUT"
             echo "kind=${KIND}" >> "$GITHUB_OUTPUT"
           fi
 
-  # Python services skip dbt entirely, so nothing above exercises their
+  # Python projects skip dbt entirely, so nothing above exercises their
   # contracts or scripts. Run the gate a release runs before it builds an
   # image (lint, validate), so a broken contract/script fails the PR instead of
   # a release.
   python-checks:
-    needs: check-single-service
-    if: needs.check-single-service.outputs.kind == 'python'
+    needs: check-single-project
+    if: needs.check-single-project.outputs.kind == 'python'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -82,14 +85,15 @@ jobs:
             uv tool install "git+https://github.com/carolsimone/continuo-python-runtime@v0.6.0"
 
       - name: Lint python scripts (no hand-written SQL)
-        run: continuo-runtime lint "services/${{ needs.check-single-service.outputs.service }}/scripts"
+        run: continuo-runtime lint "projects/${{ needs.check-single-project.outputs.project }}/scripts"
 
       - name: Validate python contracts
-        run: continuo-runtime validate "services/${{ needs.check-single-service.outputs.service }}/contracts" --dialect postgres
+        run: continuo-runtime validate "projects/${{ needs.check-single-project.outputs.project }}/contracts" --dialect postgres
 
-  # release.sh is the only path from CD into continuo, so it is linted and
-  # exercised against a stub of continuo's release API on every change to it.
-  release-script:
+  # release.sh is the only path into continuo, so it is linted and exercised
+  # against a stub of continuo's release API, and every tracked file and path is
+  # checked against the names continuo's glossary retired, on every pull request.
+  scripts:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -104,5 +108,5 @@ jobs:
       - name: Set up uv
         uses: astral-sh/setup-uv@v5
 
-      - name: Test release.sh
-        run: uvx pytest==9.1.1 scripts/tests/test_release_sh.py -v
+      - name: Test the scripts
+        run: uvx pytest==9.1.1 scripts/tests -v

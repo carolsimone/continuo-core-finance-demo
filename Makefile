@@ -7,9 +7,9 @@
 # deploy/AUTH.md, "Bearer tokens", shows how to get one from Dex).
 #
 # Usage:
-#   make release SERVICE=continuo-core    TAG=v1    # build + load + POST to local Continuo
-#   make release SERVICE=continuo-finance TAG=v1
-#   make release SERVICE=continuo-core    TAG=v2 LOADER=k3s   # if your cluster is k3s, not kind
+#   make release PROJECT=continuo-core    TAG=v1    # build + load + POST to local Continuo
+#   make release PROJECT=continuo-finance TAG=v1
+#   make release PROJECT=continuo-core    TAG=v2 LOADER=k3s   # if your cluster is k3s, not kind
 
 CONTINUO_URL    ?= http://localhost:8090
 REPO            ?= carolsimone/continuo-core-finance-demo
@@ -23,22 +23,22 @@ require-token:
 	@test -n "$$CONTINUO_TOKEN" || { echo "set CONTINUO_TOKEN to an operator's bearer token (see README)"; exit 1; }
 
 build:
-	@test -n "$(SERVICE)" || { echo "set SERVICE=continuo-core|continuo-finance"; exit 1; }
-	docker build -t $(SERVICE):$(TAG) services/$(SERVICE)
+	@test -n "$(PROJECT)" || { echo "set PROJECT=continuo-core|continuo-finance"; exit 1; }
+	docker build -t $(PROJECT):$(TAG) projects/$(PROJECT)
 
 load:
-	@test -n "$(SERVICE)" || { echo "set SERVICE=continuo-core|continuo-finance"; exit 1; }
+	@test -n "$(PROJECT)" || { echo "set PROJECT=continuo-core|continuo-finance"; exit 1; }
 ifeq ($(LOADER),k3s)
-	docker save $(SERVICE):$(TAG) | sudo k3s ctr images import -
+	docker save $(PROJECT):$(TAG) | sudo k3s ctr images import -
 else
-	kind load docker-image $(SERVICE):$(TAG) --name $(CLUSTER)
+	kind load docker-image $(PROJECT):$(TAG) --name $(CLUSTER)
 endif
 
 # build + load the image, then POST a release to the local continuo.
 # RELEASE_ID is unique per invocation so re-releases don't collide.
 release: require-token build load
 	CONTINUO_URL=$(CONTINUO_URL) \
-	RELEASE_ID=rel-$(SERVICE)-$(TAG)-$$(date +%s) \
-	SERVICE=$(SERVICE) IMAGE_TAG=$(TAG) \
+	RELEASE_ID=rel-$(PROJECT)-$(TAG)-$$(date +%s) \
+	PROJECT=$(PROJECT) IMAGE_TAG=$(TAG) \
 	REPO=$(REPO) COMMIT_SHA=$$(git rev-parse HEAD) \
 	  bash scripts/release.sh

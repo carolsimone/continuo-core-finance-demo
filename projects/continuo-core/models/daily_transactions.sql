@@ -4,10 +4,10 @@
 -- customer moved (amount_eur) and what the company earned (fee_amount_eur).
 -- The distinction is the whole point: revenue is the fee, not the flow.
 --
--- NOTE: analytics.fx_transactions_eur is produced by the *finance* service (a
--- separate dbt project). Per the repo's cross-service convention it is referenced
+-- NOTE: analytics.fx_transactions_eur is produced by the *finance* project (a
+-- separate dbt project). Per the repo's cross-project convention it is referenced
 -- by its raw schema-qualified name and must NOT be turned into a ref() call.
--- See README.md "Cross-service references".
+-- See README.md "Cross-project references".
 
 SELECT
     transaction_id,

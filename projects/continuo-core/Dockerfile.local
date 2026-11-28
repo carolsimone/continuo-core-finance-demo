@@ -9,7 +9,7 @@ RUN pip install --no-cache-dir "dbt-core==1.12.0b1" "dbt-postgres==1.10.0"
 
 WORKDIR /project
 
-# The service's own dbt project. macros/ carries generate_schema_name, which
+# The dbt project itself. macros/ carries generate_schema_name, which
 # routes a run to the candidate schema when continuo sets DBT_TARGET_SCHEMA
 # (used by the candidate seed-build leg) and falls back to the default schema
 # otherwise (prod runs).

@@ -15,7 +15,7 @@
 -- NOTE: analytics.revenue_per_user (core) and analytics.marketing_cost_per_user
 -- (marketing) are produced by *other* dbt projects and are referenced by raw
 -- schema-qualified name. They must NOT be turned into ref() calls.
--- See README.md "Cross-service references".
+-- See README.md "Cross-project references".
 
 WITH revenue AS (
 
